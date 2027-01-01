@@ -1,0 +1,27 @@
+# Build & runtime outputs
+bin/
+dist/
+build/bin/
+frontend/dist/
+frontend/node_modules/
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.txt
+
+# Wails generated files
+frontend/wailsjs/
+
+# Local config & caches
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db
+
+# Editors
+.vscode/
+.idea/

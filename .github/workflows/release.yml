@@ -1,0 +1,284 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing v-prefixed Git tag to build and publish
+        required: true
+        type: string
+
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate release tag
+        id: tag
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[A-Za-z0-9][A-Za-z0-9._+-]*$ ]]; then
+            echo "Use a portable v-prefixed tag, for example v0.1.0" >&2
+            exit 1
+          fi
+          git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"
+          git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}" >/dev/null
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+  frontend:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build frontend once for all desktop targets
+        working-directory: frontend
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+          npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Package GPL license and corresponding source
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Ubuntu common-licenses supplies the unmodified GNU GPL version 3.
+          cp /usr/share/common-licenses/GPL-3 COPYING
+          name="micarill-source_${RELEASE_TAG}"
+          stage="$RUNNER_TEMP/$name"
+          mkdir -p "$stage" release-assets
+          git archive --format=tar HEAD | tar -xf - -C "$stage"
+          cp COPYING "$stage/COPYING"
+          cp frontend/package-lock.json "$stage/frontend/package-lock.json"
+          tar -C "$RUNNER_TEMP" -czf "release-assets/$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpl-copying
+          path: COPYING
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asset-source
+          path: release-assets/
+          if-no-files-found: error
+
+  desktop:
+    needs: [prepare, frontend]
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            platform: windows/amd64
+            label: windows-amd64
+          - runner: macos-15
+            platform: darwin/universal
+            label: darwin-universal
+          - runner: ubuntu-24.04
+            platform: linux/amd64
+            label: linux-amd64
+    runs-on: ${{ matrix.runner }}
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      TARGET_PLATFORM: ${{ matrix.platform }}
+      TARGET_LABEL: ${{ matrix.label }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.x'
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: gpl-copying
+          path: .
+      - name: Install GTK and WebKitGTK 4.1
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev
+      - name: Install pinned Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.9.2
+      - name: Resolve modules
+        run: go mod tidy
+      - name: Build desktop bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The checked artifact already contains production frontend assets.
+          # The handwritten frontend uses the standard injected Wails bindings.
+          if [ "$RUNNER_OS" = Linux ]; then
+            wails build -clean -platform "$TARGET_PLATFORM" -s -skipbindings -trimpath -tags webkit2_41
+          else
+            wails build -clean -platform "$TARGET_PLATFORM" -s -skipbindings -trimpath
+          fi
+      - name: Archive macOS universal application
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="micarill-desktop_${RELEASE_TAG}_${TARGET_LABEL}"
+          stage="$RUNNER_TEMP/$name"
+          mkdir -p "$stage" release-assets
+          apps=(build/bin/*.app)
+          if [ "${#apps[@]}" -ne 1 ] || [ ! -d "${apps[0]}" ]; then
+            echo "Expected exactly one Wails .app bundle" >&2
+            exit 1
+          fi
+          ditto "${apps[0]}" "$stage/MicaRill.app"
+          cp README.md README.zh-CN.md COPYING "$stage/"
+          ditto -c -k --sequesterRsrc --keepParent "$stage" "$GITHUB_WORKSPACE/release-assets/$name.zip"
+      - name: Archive Linux desktop binary
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="micarill-desktop_${RELEASE_TAG}_${TARGET_LABEL}"
+          stage="$RUNNER_TEMP/$name"
+          mkdir -p "$stage" release-assets
+          install -m 0755 build/bin/micarill "$stage/micarill"
+          cp README.md README.zh-CN.md COPYING "$stage/"
+          tar -C "$RUNNER_TEMP" -czf "release-assets/$name.tar.gz" "$name"
+      - name: Archive Windows desktop binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "micarill-desktop_$($env:RELEASE_TAG)_$($env:TARGET_LABEL)"
+          $stage = Join-Path $env:RUNNER_TEMP $name
+          New-Item -ItemType Directory -Force -Path $stage, 'release-assets' | Out-Null
+          Copy-Item -LiteralPath 'build/bin/micarill.exe' -Destination (Join-Path $stage 'micarill.exe')
+          Copy-Item -Path README.md, README.zh-CN.md, COPYING -Destination $stage
+          Compress-Archive -Path $stage -DestinationPath "release-assets/$name.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asset-desktop-${{ matrix.label }}
+          path: release-assets/
+          if-no-files-found: error
+
+  cli:
+    needs: [prepare, frontend]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, arch: amd64 }
+          - { os: darwin, arch: arm64 }
+          - { os: darwin, arch: amd64 }
+          - { os: windows, arch: amd64 }
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      GOOS: ${{ matrix.os }}
+      GOARCH: ${{ matrix.arch }}
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.x'
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: gpl-copying
+          path: .
+      - name: Build and archive CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="micarill-cli_${RELEASE_TAG}_${GOOS}-${GOARCH}"
+          stage="$RUNNER_TEMP/$name"
+          mkdir -p "$stage" release-assets
+          binary=micarill
+          if [ "$GOOS" = windows ]; then binary=micarill.exe; fi
+          go build -trimpath -ldflags '-s -w' -o "$stage/$binary" ./cmd/micarill
+          cp README.md README.zh-CN.md COPYING "$stage/"
+          if [ "$GOOS" = windows ]; then
+            (cd "$RUNNER_TEMP" && zip -q -r "$GITHUB_WORKSPACE/release-assets/$name.zip" "$name")
+          else
+            tar -C "$RUNNER_TEMP" -czf "release-assets/$name.tar.gz" "$name"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asset-cli-${{ matrix.os }}-${{ matrix.arch }}
+          path: release-assets/
+          if-no-files-found: error
+
+  publish:
+    needs: [prepare, desktop, cli, frontend]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: asset-*
+          merge-multiple: true
+          path: release-assets
+      - name: Verify expected archives and generate SHA256SUMS
+        working-directory: release-assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          archives=(*.zip *.tar.gz)
+          # One source, three desktop and four standalone CLI archives.
+          test "${#archives[@]}" -eq 8
+          for archive in "${archives[@]}"; do test -s "$archive"; done
+          LC_ALL=C sha256sum "${archives[@]}" > SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: MicaRill ${{ needs.prepare.outputs.tag }}
+          generate_release_notes: true
+          prerelease: ${{ contains(needs.prepare.outputs.tag, '-') }}
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/*.zip
+            release-assets/*.tar.gz
+            release-assets/SHA256SUMS.txt
