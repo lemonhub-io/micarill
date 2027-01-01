@@ -25,7 +25,7 @@ const key = 'micarill-preview-config-v1'
 export const defaultConfig = (): Config => ({
   listenAddr: '127.0.0.1:17890',
   dohUrl: 'https://cloudflare-dns.com/dns-query',
-  fallbackDoh: ['https://dns.google/resolve'],
+  fallbackDoh: ['https://doh.pub/dns-query', 'https://dns.alidns.com/resolve', 'https://dns.google/resolve'],
   minTtl: 15, maxTtl: 600, cacheLimit: 512,
   preferIp: true, concurrency: 4, probeTimeoutMs: 2500, refreshSeconds: 600,
   autoFallback: true, failureThreshold: 3, logLevel: 'info',

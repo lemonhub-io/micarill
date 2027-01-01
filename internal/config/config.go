@@ -43,7 +43,7 @@ type Config struct {
 }
 
 func Default() Config {
-	return Config{ListenAddr: "127.0.0.1:17890", DoHURL: "https://cloudflare-dns.com/dns-query", FallbackDoH: []string{"https://dns.google/resolve"},
+	return Config{ListenAddr: "127.0.0.1:17890", DoHURL: "https://cloudflare-dns.com/dns-query", FallbackDoH: []string{"https://doh.pub/dns-query", "https://dns.alidns.com/resolve", "https://dns.google/resolve"},
 		MinTTL: 15, MaxTTL: 600, CacheLimit: 512, PreferIP: true, Concurrency: 4, ProbeTimeoutMs: 2500, RefreshSeconds: 600, AutoFallback: true, FailureThreshold: 3, Theme: "system", LogLevel: "info",
 		Rules: []Rule{{"github.com", "optimize"}, {"api.github.com", "optimize"}, {"raw.githubusercontent.com", "optimize"}, {"objects.githubusercontent.com", "optimize"}, {"codeload.github.com", "optimize"}, {"github.githubassets.com", "optimize"}, {"uploads.github.com", "optimize"}, {"gist.github.com", "optimize"}, {"ssh.github.com", "bypass"}, {"lfs.github.com", "direct"}, {"collector.github.com", "bypass"}, {"avatars.githubusercontent.com", "optimize"}, {"release-assets.githubusercontent.com", "optimize"}}}
 }

@@ -131,14 +131,34 @@ type rr struct {
 	TTL  int
 	Data string
 }
+type question struct {
+	Name string
+	Type int
+}
 type packet struct {
 	Status   *int
 	TC       bool
-	Question []struct {
-		Name string
-		Type int
+	Question json.RawMessage
+	Answer   []rr
+}
+
+func parseQuestions(raw json.RawMessage) ([]question, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil, errors.New("missing Question")
 	}
-	Answer []rr
+	if strings.HasPrefix(trimmed, "[") {
+		var qs []question
+		if e := json.Unmarshal(raw, &qs); e != nil {
+			return nil, e
+		}
+		return qs, nil
+	}
+	var q question
+	if e := json.Unmarshal(raw, &q); e != nil {
+		return nil, e
+	}
+	return []question{q}, nil
 }
 type family struct {
 	ips        []string
@@ -182,7 +202,8 @@ func (c *Client) query(ctx context.Context, endpoint, host string, typ int) (fam
 	if e = json.Unmarshal(b, &m); e != nil {
 		return family{}, e
 	}
-	if m.Status == nil || m.TC || len(m.Question) != 1 || normalize(m.Question[0].Name) != host || m.Question[0].Type != typ {
+	qs, qe := parseQuestions(m.Question)
+	if qe != nil || m.Status == nil || m.TC || len(qs) != 1 || normalize(qs[0].Name) != host || qs[0].Type != typ {
 		return family{}, errors.New("incomplete or mismatched DNS reply")
 	}
 	if *m.Status != 0 {
@@ -235,16 +256,18 @@ func (c *Client) resolveFamily(ctx context.Context, h string, typ int) family {
 	var errs []error
 	flag := false
 	for _, u := range append([]string{c.cfg.DoHURL}, c.cfg.FallbackDoH...) {
-		f, e := c.query(ctx, u, h, typ)
+		if ctx.Err() != nil {
+			break
+		}
+		epCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+		f, e := c.query(epCtx, u, h, typ)
+		cancel()
 		flag = flag || f.suspicious
 		if e == nil {
 			f.suspicious = flag
 			return f
 		}
 		errs = append(errs, fmt.Errorf("%s: %w", u, e))
-		if ctx.Err() != nil {
-			break
-		}
 	}
 	return family{suspicious: flag, err: errors.Join(errs...)}
 }

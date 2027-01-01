@@ -22,10 +22,10 @@ import (
 
 // Bootstrap hints, never authorities; exact origin, port 443, verified TLS.
 var seeds = map[string][]string{
-	"web":         {"140.82.112.3", "140.82.114.3"},
-	"api":         {"140.82.112.6", "140.82.114.6"},
+	"web":         {"140.82.113.4", "140.82.112.4", "140.82.114.4", "140.82.121.4", "140.82.112.3", "140.82.114.3", "20.205.243.166"},
+	"api":         {"140.82.113.6", "140.82.112.6", "140.82.114.6", "140.82.121.6", "20.205.243.168"},
 	"usercontent": {"185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"},
-	"assets":      {"185.199.108.154", "185.199.109.154"},
+	"assets":      {"185.199.108.154", "185.199.109.154", "185.199.110.154", "185.199.111.154"},
 }
 var families = map[string]string{"github.com": "web", "gist.github.com": "web", "api.github.com": "api", "raw.githubusercontent.com": "usercontent", "avatars.githubusercontent.com": "usercontent", "github.githubassets.com": "assets"}
 

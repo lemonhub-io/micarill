@@ -21,6 +21,9 @@ func run() error {
 		return fmt.Errorf("configuration: %w", e)
 	}
 	defer svc.Close()
+	if err := svc.Start(); err != nil {
+		fmt.Fprintln(os.Stderr, "MicaRill auto-start:", err)
+	}
 	app := NewApp(svc)
 	cfg := svc.GetConfig()
 	opts := &options.App{Title: "MicaRill", Width: 1080, Height: 740, MinWidth: 810, MinHeight: 560, AssetServer: &assetserver.Options{Assets: assets}, Bind: []interface{}{app}, OnShutdown: app.shutdown}
