@@ -105,9 +105,6 @@ jobs:
           - runner: windows-2022
             platform: windows/amd64
             label: windows-amd64
-          - runner: macos-15
-            platform: darwin/universal
-            label: darwin-universal
           - runner: ubuntu-24.04
             platform: linux/amd64
             label: linux-amd64
@@ -153,22 +150,6 @@ jobs:
           else
             wails build -clean -platform "$TARGET_PLATFORM" -s -skipbindings -trimpath
           fi
-      - name: Archive macOS universal application
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          name="micarill-desktop_${RELEASE_TAG}_${TARGET_LABEL}"
-          stage="$RUNNER_TEMP/$name"
-          mkdir -p "$stage" release-assets
-          apps=(build/bin/*.app)
-          if [ "${#apps[@]}" -ne 1 ] || [ ! -d "${apps[0]}" ]; then
-            echo "Expected exactly one Wails .app bundle" >&2
-            exit 1
-          fi
-          ditto "${apps[0]}" "$stage/MicaRill.app"
-          cp README.md README.zh-CN.md COPYING "$stage/"
-          ditto -c -k --sequesterRsrc --keepParent "$stage" "$GITHUB_WORKSPACE/release-assets/$name.zip"
       - name: Archive Linux desktop binary
         if: runner.os == 'Linux'
         shell: bash
@@ -206,8 +187,6 @@ jobs:
       matrix:
         include:
           - { os: linux, arch: amd64 }
-          - { os: darwin, arch: arm64 }
-          - { os: darwin, arch: amd64 }
           - { os: windows, arch: amd64 }
     env:
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
@@ -267,8 +246,8 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           archives=(*.zip *.tar.gz)
-          # One source, three desktop and four standalone CLI archives.
-          test "${#archives[@]}" -eq 8
+          # One source, two desktop and two standalone CLI archives.
+          test "${#archives[@]}" -eq 5
           for archive in "${archives[@]}"; do test -s "$archive"; done
           LC_ALL=C sha256sum "${archives[@]}" > SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
