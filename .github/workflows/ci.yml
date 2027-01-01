@@ -78,7 +78,7 @@ jobs:
     needs: frontend
     timeout-minutes: 25
     env:
-      GOFLAGS: '-tags=webkit2_41'
+      GOFLAGS: '-tags=production,webkit2_41'
       CGO_ENABLED: '1'
     steps:
       - uses: actions/checkout@v4

@@ -50,9 +50,14 @@ Architecture: amd64
 Description: Local-first GitHub network optimizer
 EOF
 
-shlibs="$(cd "$work" && dpkg-shlibdeps -O "$root/usr/bin/micarill" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')" || shlibs=""
+shlibs="$(cd "$work" && dpkg-shlibdeps -O "$root/usr/bin/micarill" | sed -n 's/^shlibs:Depends=//p')"
 if [ -z "$shlibs" ]; then
-  shlibs="libc6, libgtk-3-0t64, libwebkit2gtk-4.1-0"
+  echo "failed to compute package dependencies" >&2
+  exit 1
+fi
+if [[ "$shlibs" != *gtk-3* || "$shlibs" != *webkit2gtk-4.1* ]]; then
+  echo "error: binary is not linked against GTK 3 and WebKitGTK 4.1; build with the production and webkit2_41 tags" >&2
+  exit 1
 fi
 
 mkdir -p "$root/DEBIAN"
