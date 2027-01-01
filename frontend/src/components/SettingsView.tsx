@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useState } from 'react'
-import { CircleAlert, Database, Gauge, Laptop, LoaderCircle, Moon, Power, RotateCcw, Save, Sun, Undo2 } from 'lucide-react'
+import { CircleAlert, Database, Gauge, Laptop, LoaderCircle, Moon, Power, RotateCcw, Save, ShieldAlert, Sun, Undo2 } from 'lucide-react'
 import { errorText, levelLabel, type Config, type LogLevel, type SettingsViewProps, type Theme } from '../lib/types'
 
 const copy = (config: Config): Config => ({ ...config, rules: config.rules.map(rule => ({ ...rule })), fallbackDoh: [...config.fallbackDoh] })
@@ -130,6 +130,13 @@ export function SettingsView({ config, busy, onSave, onReset }: SettingsViewProp
           onChange={() => change('autoFallback', !draft.autoFallback)} />
         <div className="divider" />
         <div className="form-grid">{numberField('concurrency')}{numberField('probeTimeoutMs')}{numberField('refreshSeconds')}{numberField('failureThreshold')}</div>
+      </section>
+
+      <section className="card">
+        <div className="card-header"><div><h2>TLS 中间人与 SNI</h2><p className="muted">在本机终结 GitHub HTTPS，并以不带 SNI 的上游 TLS 连接</p></div><span className="metric-icon tone-orange"><ShieldAlert size={18} /></span></div>
+        <Toggle label="本地 TLS 中间人" hint="仅处理规则中非绕过域名的 443 端口；上游仍执行证书链和主机名校验" checked={draft.tlsMitm} disabled={locked}
+          onChange={() => change('tlsMitm', !draft.tlsMitm)} />
+        {draft.tlsMitm && <div className="notice warning" role="alert"><CircleAlert size={16} /><span>启用后，经代理访问的 GitHub HTTPS 会由本地 CA 签发证书。保存后请在「接入配置」信任本地 CA 并导入到浏览器信任库，否则客户端会报证书错误。</span></div>}
       </section>
 
       <section className="card">

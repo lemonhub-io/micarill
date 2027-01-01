@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useState, type ReactNode } from 'react'
-import { Braces, Cable, Check, CircleAlert, Copy, GitBranch, Globe2, ShieldCheck, Terminal } from 'lucide-react'
+import { Braces, Cable, Check, CircleAlert, Copy, GitBranch, Globe2, ShieldAlert, ShieldCheck, Terminal } from 'lucide-react'
 import { errorText, type IntegrationViewProps } from '../lib/types'
 
 type ClipboardRuntime = Window & { runtime?: { ClipboardSetText?: (text: string) => Promise<boolean> } }
@@ -48,6 +48,7 @@ function CopyBlock({ id, title, text, copied, onCopy, children }: CopyBlockProps
 
 export function IntegrationView({ status, snippets }: IntegrationViewProps) {
   const [terminal, setTerminal] = useState<'shell' | 'powershell'>('shell')
+  const [caOS, setCaOS] = useState<'linux' | 'mac' | 'win'>('linux')
   const [copied, setCopied] = useState('')
   const [error, setError] = useState('')
   const [showPAC, setShowPAC] = useState(false)
@@ -62,6 +63,7 @@ export function IntegrationView({ status, snippets }: IntegrationViewProps) {
   }
   const cmd = terminal === 'shell' ? snippets.shell : snippets.powerShell
   const undo = terminal === 'shell' ? snippets.shellUndo : snippets.powerShellUndo
+  const caCommand = caOS === 'linux' ? snippets.mitmTrustLinux : caOS === 'mac' ? snippets.mitmTrustMac : snippets.mitmTrustWin
   return (
     <div className="stack">
       <section className="card">
@@ -77,6 +79,26 @@ export function IntegrationView({ status, snippets }: IntegrationViewProps) {
         {error && <div className="notice negative" role="alert"><CircleAlert size={16} /><span>{error}</span></div>}
         <span className="muted" role="status" style={{ fontSize: 11 }}>{copied ? '已复制到剪贴板' : '命令仅供复制，不会自动修改系统设置'}</span>
       </section>
+
+      {snippets.tlsMitm && <section className="card">
+        <div className="card-header"><div><h2>TLS 中间人 CA</h2><p className="muted">开启本地 TLS 终结后，客户端必须信任此 CA 才能访问 GitHub HTTPS</p></div><span className="metric-icon tone-orange"><ShieldAlert size={18} /></span></div>
+        <div className="notice warning" role="alert"><CircleAlert size={16} /><span>MicaRill 仅对规则中非绕过的 GitHub 域名 443 端口终结 TLS，并以不带 SNI 的上游连接访问 GitHub。请妥善保管私钥文件，不要分享。</span></div>
+        <div className="toolbar" style={{ background: 'var(--surface)', borderRadius: 10, padding: 12 }}>
+          <span className="row mono" style={{ overflowWrap: 'anywhere' }}><ShieldAlert size={17} /> {snippets.mitmCaPath}</span>
+          <button type="button" className="button secondary small" aria-label="复制 CA 路径" onClick={() => copy('mitm-path', snippets.mitmCaPath)}>
+            {copied === 'mitm-path' ? <Check size={15} className="color-positive" /> : <Copy size={15} />}{copied === 'mitm-path' ? '已复制' : '复制路径'}
+          </button>
+        </div>
+        <div className="segment-control" role="group" aria-label="选择 CA 信任方式" style={{ marginBottom: 13 }}>
+          {([['linux', 'Linux'], ['mac', 'macOS'], ['win', 'Windows']] as const).map(([value, label]) => (
+            <button type="button" key={value} className={'segment' + (caOS === value ? ' active' : '')} aria-pressed={caOS === value}
+              onClick={() => setCaOS(value)}>{label}</button>
+          ))}
+        </div>
+        <CopyBlock id={'mitm-' + caOS} title="信任本地 CA" text={caCommand} copied={copied} onCopy={copy}>
+          <p className="muted" style={{ fontSize: 12 }}>Firefox 等使用独立证书库的客户端可能需要在浏览器设置中手动导入同一 CA 证书。移除信任后请重启相关客户端。</p>
+        </CopyBlock>
+      </section>}
 
       <section className="card">
         <div className="card-header"><div><h2>浏览器</h2><p className="muted">推荐使用 PAC，仅接管精确匹配的优化域名</p></div><span className="metric-icon tone-blue"><Globe2 size={18} /></span></div>

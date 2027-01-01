@@ -29,7 +29,7 @@ export const defaultConfig = (): Config => ({
   minTtl: 15, maxTtl: 600, cacheLimit: 512,
   preferIp: true, concurrency: 4, probeTimeoutMs: 2500, refreshSeconds: 600,
   autoFallback: true, failureThreshold: 3, logLevel: 'info',
-  launchAtLogin: false, startMinimized: false, theme: 'system',
+  launchAtLogin: false, startMinimized: false, theme: 'system', tlsMitm: false,
   rules: [
     { host: 'github.com', mode: 'optimize' },
     { host: 'api.github.com', mode: 'optimize' },
@@ -190,6 +190,7 @@ function snippets(c: Config): IntegrationSnippets {
     '',
   ].join('\n')
   const cut = c.listenAddr.lastIndexOf(':')
+  const caPath = '/home/user/.config/micarill/mitm-ca.crt'
   return {
     proxyUrl: url, gitCli: rules.map(r => command(r.host)).join('\n'),
     gitLfs: rules.filter(r => r.host === 'github.com' || r.host === 'lfs.github.com').map(r => command(r.host)).join('\n'),
@@ -202,6 +203,11 @@ function snippets(c: Config): IntegrationSnippets {
     browserManual: 'HTTP/HTTPS proxy: ' + c.listenAddr.slice(0, cut).replace(/^\[|\]$/g, '') + '  Port: ' + c.listenAddr.slice(cut + 1),
     pac,
     notes: '先启动 MicaRill。PAC 仅选择精确匹配的优化域名，其余直接连接。命令仅供复制，自行核对原有代理设置；停止服务前请恢复客户端配置。预览模式不会修改系统。',
+    tlsMitm: c.tlsMitm,
+    mitmCaPath: caPath,
+    mitmTrustLinux: 'sudo cp "' + caPath + '" /usr/local/share/ca-certificates/micarill.crt && sudo update-ca-certificates',
+    mitmTrustMac: 'sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "' + caPath + '"',
+    mitmTrustWin: 'certutil -user -addstore Root "' + caPath + '"',
   }
 }
 

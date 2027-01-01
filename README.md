@@ -16,17 +16,18 @@ Local-first GitHub connectivity for macOS, Windows and Linux
 
 MicaRill helps improve access to GitHub from networks with unreliable DNS answers or uneven connectivity to GitHub endpoints. It combines encrypted DNS, verified IP selection and a loopback HTTP proxy in a lightweight desktop app, with an independent command-line alternative.
 
-There is no account to register, VPN to enable, remote relay to rent or outbound IP supplied by MicaRill. Your traffic uses your existing system network and public egress IP.
+There is no account to register, VPN to enable, remote relay to rent or outbound IP supplied by MicaRill. HTTPS is passed through end to end by default; for networks that block TLS SNI, an explicit local TLS interception mode with a locally trusted CA is available. Your traffic uses your existing system network and public egress IP.
 
 ## What it does
 
 - **Encrypted DNS:** query A and AAAA records through configurable HTTPS JSON resolvers, with failover, a bounded TTL cache and system DNS heuristics.
-- **Verified endpoints:** merge DNS results with small bootstrap IP hints, test TCP and TLS with the original hostname and certificate validation, optionally measure HTTP HEAD, then rank healthy endpoints.
-- **Intelligent routing:** apply exact per-domain optimize, direct or bypass rules. The local listener forwards normal HTTP requests and standard HTTPS CONNECT streams without inspecting TLS contents.
+- **Verified endpoints:** merge DNS results with small bootstrap IP hints, verify TCP and TLS certificates (or use no-SNI upstream handshakes when local TLS interception is enabled), optionally measure HTTP HEAD, then rank healthy endpoints.
+- **Intelligent routing:** apply exact per-domain optimize, direct or bypass rules. The local listener forwards normal HTTP requests and standard HTTPS CONNECT streams without inspecting TLS contents by default.
+- **Optional SNI-block handling:** terminate GitHub HTTPS locally when enabled, connect to the selected IP with a no-SNI upstream TLS handshake, and keep certificate-chain and hostname verification; clients must trust the local CA.
 - **Health and recovery:** track connection failures, smooth latency, cool down failing endpoints and optionally fall back to the system network before a tunnel is established.
 - **Local controls:** start or stop the proxy, inspect diagnostics and recent in-memory logs, configure PAC and copy integration commands. The desktop UI offers light, dark and system themes.
 
-MicaRill is not a general-purpose circumvention service and cannot guarantee access if the underlying network blocks the origin itself, TLS SNI or every available path. DNS pollution warnings are heuristics. Different public CDN addresses alone do not prove interference.
+MicaRill is not a general-purpose circumvention service and cannot guarantee access if the underlying network blocks the origin itself or every available path. The default passthrough mode cannot bypass TLS SNI blocking; the optional local TLS interception mode removes upstream SNI but still cannot help if the target IP is blocked, all direct paths are unavailable, or clients do not trust the local CA. DNS pollution warnings are heuristics. Different public CDN addresses alone do not prove interference.
 
 ## Architecture
 
@@ -52,14 +53,15 @@ Browser / Git / Git LFS / API client
 | --- | --- |
 | `internal/config` | Validation, atomic configuration persistence, exact rule matching |
 | `internal/doh` | HTTPS JSON DNS, TTL cache, resolver fallback and DNS comparison |
-| `internal/probe` | Concurrent, certificate-verified endpoint probes and health tracking |
-| `internal/proxy` | Loopback-only HTTP and opaque CONNECT proxy, native dialing and PAC |
+| `internal/probe` | Concurrent, certificate-verified endpoint probes (including optional no-SNI mode) and health tracking |
+| `internal/mitm` | Local CA, per-host leaf certificates and no-SNI upstream certificate validation |
+| `internal/proxy` | Loopback-only HTTP/CONNECT proxy, optional local TLS termination, native dialing and PAC |
 | `internal/diagnostics` | Local listener, system DNS, native TLS, DoH and endpoint checks |
 | `internal/service` | Lifecycle, configuration, refresh jobs, logs and integration commands |
 | `frontend` / `app.go` | React + TypeScript desktop shell and Wails API bindings |
 | `cmd/micarill` | Standalone CLI with no desktop runtime requirement |
 
-DNS queries are sent to your selected DNS providers. GitHub request traffic is dialed locally, not forwarded through those providers. Original end-to-end TLS and certificate validation remain the responsibility of the HTTPS client; probe TLS checks never disable verification.
+DNS queries are sent to your selected DNS providers. GitHub request traffic is dialed locally, not forwarded through those providers. By default, original end-to-end TLS and certificate validation remain the responsibility of the HTTPS client; probe TLS checks never disable verification. With optional local TLS interception enabled, only configured non-bypass GitHub hosts on port 443 receive locally signed client certificates; the proxy-to-GitHub TLS connection omits SNI while still verifying the chain and hostname. `uploads.github.com`, `gist.github.com` and `collector.github.com` return GitHub default certificates without SNI; those are accepted only with a valid chain and a certificate identity in a GitHub-owned domain zone.
 
 ## Install
 
@@ -125,9 +127,10 @@ Stop with Ctrl+C. The CLI and desktop share the same configuration location; do 
 ./micarill config
 ./micarill pac
 ./micarill snippets
+./micarill mitm-ca
 ```
 
-`diagnostics` can run without starting a listener; the local PAC check will then be skipped. `resolve` and `probe` operate on configured optimize domains. `reset-config` replaces all saved configuration with defaults, including routing rules.
+`diagnostics` can run without starting a listener; the local PAC check will then be skipped. `resolve` and `probe` operate on configured optimize domains. `mitm-ca` prints the local CA certificate path and PEM. `reset-config` replaces all saved configuration with defaults, including routing rules and the TLS interception switch.
 
 ## Connect your applications
 
@@ -204,6 +207,38 @@ Remove-Item Env:HTTPS_PROXY, Env:HTTP_PROXY -ErrorAction SilentlyContinue
 
 All requests from clients using these environment variables can reach the loopback proxy, but only exact optimize rules receive address selection. Unmatched hosts use the system network.
 
+## Local TLS interception and SNI blocking (optional)
+
+Disabled by default. Enable **Local TLS interception** in Settings or set `"tlsMitm": true` in the configuration file; the setting takes effect when saved, and the local CA is created on first use.
+
+- Only configured GitHub hosts with `optimize` or `direct` mode on port 443 are terminated locally. `bypass`, unknown hosts and other ports remain opaque TCP tunnels.
+- Clients receive a per-host certificate signed by the local CA. Connections from MicaRill to GitHub omit SNI from the upstream TLS handshake but still verify the certificate chain and hostname. `uploads.github.com`, `gist.github.com` and `collector.github.com` return GitHub default certificates without SNI; they are accepted only when the chain is valid and the certificate identity belongs to a GitHub-owned domain zone.
+- The CA public certificate is stored as `mitm-ca.crt` and the private material as `mitm-ca.pem` (mode 0600) in the configuration directory. Never share the private file. Integration or `./micarill mitm-ca` prints the path.
+- Clients and browsers must trust this CA or HTTPS through the proxy will fail certificate validation. Example trust commands:
+
+Linux:
+
+```sh
+sudo cp "$HOME/.config/micarill/mitm-ca.crt" /usr/local/share/ca-certificates/micarill.crt
+sudo update-ca-certificates
+```
+
+macOS:
+
+```sh
+sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$HOME/Library/Application Support/micarill/mitm-ca.crt"
+```
+
+Windows (PowerShell or Command Prompt):
+
+```powershell
+certutil -user -addstore Root "$env:APPDATA\micarill\mitm-ca.crt"
+```
+
+Browsers with an independent trust store, such as Firefox, may require importing the same certificate manually. Restart affected clients after trusting or removing the CA.
+
+This mode addresses TLS SNI blocking only. The destination IP remains visible and IP blocking, client trust issues or upstream refusal of no-SNI connections are not solved.
+
 ## Configuration and privacy
 
 The configuration is stored under the OS user config directory:
@@ -222,9 +257,11 @@ The default encrypted resolver is `https://cloudflare-dns.com/dns-query`, with G
 | `direct` | Dial over normal system DNS and networking |
 | `bypass` | No DoH or address preference; standard system dialing |
 
-The PAC script bypasses the proxy entirely for direct, bypass and unmatched domains. With PAC enabled, keep the service running for optimize rules. Automatic fallback is performed inside the proxy, not by silently selecting a different remote relay. MicaRill cannot retry or diagnose encrypted application errors once bytes have been transferred through a CONNECT stream.
+The PAC script bypasses the proxy entirely for direct, bypass and unmatched domains. With PAC enabled, keep the service running for optimize rules. Automatic fallback is performed inside the proxy, not by silently selecting a different remote relay. In default passthrough mode, MicaRill cannot retry or inspect encrypted application errors once bytes have been transferred through a CONNECT stream; with local TLS interception enabled it can forward individual HTTP requests for the configured GitHub hosts, but still cannot retry a interrupted request.
 
 "Launch at login" is a persisted preference in this version; it does not install an operating-system startup item.
+
+Before enabling local TLS interception, trust the local CA as described above. After disabling the mode, remove trust in the MicaRill local CA to return clients to normal direct certificate validation.
 
 ## Build from source
 

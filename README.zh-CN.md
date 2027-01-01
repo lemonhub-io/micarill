@@ -16,17 +16,18 @@
 
 MicaRill 面向 DNS 解析不稳定、GitHub 不同端点连接质量差异较大的网络环境，将加密 DNS、IP 优选、连接健康追踪和本地 HTTP 代理集成到轻量桌面应用中，同时提供独立 CLI。
 
-**无 VPN、无远程中继、无海外出口、无 TLS 中间人解密。** 不需要注册账号或租用服务器。所有 GitHub 连接由本机直接拨号，保留系统原有网络出口与公网 IP。
+**无 VPN、无远程中继、无海外出口，HTTPS 默认端到端透传。** 需要绕过 TLS SNI 阻断时，可显式启用本地 TLS 中间人模式并信任本地 CA；无需注册账号或租用服务器。所有 GitHub 连接由本机直接拨号，保留系统原有网络出口与公网 IP。
 
 ## 核心功能
 
 - **加密 DNS**：使用可配置的 HTTPS JSON DNS 服务查询 A / AAAA 记录，支持备用解析器、TTL 缓存与系统 DNS 异常启发式检测。
-- **IP 优选**：合并 DoH 结果与少量内置候选，验证 TCP 和原始域名 SNI、TLS 证书，可选 HTTP HEAD，基于连接质量排序。
-- **智能路由**：按完整域名选择优化、直连或绕过。仅监听回环地址，支持普通 HTTP 转发与标准 HTTPS CONNECT 纯 TCP 透传。
+- **IP 优选**：合并 DoH 结果与少量内置候选，验证 TCP 和 TLS 证书，可选 HTTP HEAD，基于连接质量排序；开启 TLS 中间人时探测也改用不带 SNI 的上游握手。
+- **智能路由**：按完整域名选择优化、直连或绕过。仅监听回环地址，支持普通 HTTP 转发与标准 HTTPS CONNECT，默认纯 TCP 透传。
+- **SNI 阻断适配（可选）**：在本机终结 GitHub HTTPS，以不带 SNI 的上游 TLS 连接目标 IP，并继续验证证书链和主机名；需要客户端信任本地 CA。
 - **健康追踪**：记录连续失败与平滑延迟，执行端点冷却、自动恢复及可选系统 DNS 回退。
 - **本地界面**：概览、网络优化、域名路由、网络诊断、接入配置、日志及设置，支持浅色、深色和跟随系统主题。
 
-MicaRill 不能保证在所有网络环境中访问 GitHub。如果网络阻断目标站点 IP、TLS SNI 或所有可用直连路径，地址优化本身无法解决。DNS 污染检测为启发式提示，不同公网 CDN 地址不是污染的确凿证据。
+MicaRill 不能保证在所有网络环境中访问 GitHub。默认透传模式无法绕过 TLS SNI 阻断；启用本地 TLS 中间人模式后可在代理侧去除上游 SNI，但仍无法解决目标 IP 被阻断、所有直连路径不可用或客户端不信任本地 CA 的情况。DNS 污染检测为启发式提示，不同公网 CDN 地址不是污染的确凿证据。
 
 ## 架构
 
@@ -52,14 +53,15 @@ MicaRill 不能保证在所有网络环境中访问 GitHub。如果网络阻断�
 | --- | --- |
 | `internal/config` | 配置校验、原子持久化与域名匹配 |
 | `internal/doh` | DoH 主备切换、DNS 缓存及系统 DNS 对照 |
-| `internal/probe` | 并发探测、正确证书校验、IP 评分及健康追踪 |
-| `internal/proxy` | Loopback HTTP / CONNECT 代理、直接拨号与 PAC |
+| `internal/probe` | 并发探测、正确证书校验、可选无 SNI 上游探测、IP 评分及健康追踪 |
+| `internal/mitm` | 本地 CA、按域名签发证书与无 SNI 上游证书校验 |
+| `internal/proxy` | Loopback HTTP / CONNECT 代理、可选本地 TLS 终结、直接拨号与 PAC |
 | `internal/diagnostics` | 本地监听、系统 DNS、原生 TLS、DoH 和端点诊断 |
 | `internal/service` | 服务生命周期、配置切换、刷新任务、日志与接入命令 |
 | `frontend` / `app.go` | React + TypeScript 桌面界面与 Wails 绑定 |
 | `cmd/micarill` | 不依赖桌面运行时的独立 CLI |
 
-DoH 查询会发送给用户配置的 DNS 服务商，但 GitHub 请求流量不会经过这些服务商。HTTPS CONNECT 保持原始端到端 TLS，客户端负责最终证书校验；独立 IP 探测也不会跳过证书验证。
+DoH 查询会发送给用户配置的 DNS 服务商，但 GitHub 请求流量不会经过这些服务商。默认 HTTPS CONNECT 保持原始端到端 TLS，客户端负责最终证书校验；独立 IP 探测也不会跳过证书验证。启用可选本地 TLS 中间人模式后，只有规则中非绕过的 GitHub 域名 443 端口由本地 CA 签发客户端证书，代理到 GitHub 的上游连接不带 SNI，但仍验证证书链和主机名；`uploads.github.com`、`gist.github.com`、`collector.github.com` 在无 SNI 时返回 GitHub 默认证书，仅在证书链有效且证书身份属于 GitHub 域名区域时放行。
 
 ## 安装与校验
 
@@ -128,9 +130,10 @@ Get-FileHash .\micarill-desktop_v0.1.0_windows-amd64.zip -Algorithm SHA256
 ./micarill config
 ./micarill pac
 ./micarill snippets
+./micarill mitm-ca
 ```
 
-`diagnostics` 无需先开启代理，此时本地 PAC 检查会跳过。`resolve` 和 `probe` 用于已经配置为 optimize 的域名。`reset-config` 会恢复全部默认配置，包含域名路由。
+`diagnostics` 无需先开启代理，此时本地 PAC 检查会跳过。`resolve` 和 `probe` 用于已经配置为 optimize 的域名。`mitm-ca` 输出本地 CA 证书路径与 PEM。`reset-config` 会恢复全部默认配置，包含域名路由与 TLS 中间人开关。
 
 ## 客户端接入
 
@@ -209,6 +212,38 @@ Remove-Item Env:HTTPS_PROXY, Env:HTTP_PROXY -ErrorAction SilentlyContinue
 
 支持代理环境变量的客户端可能将所有请求交给本地代理，但仅完整匹配 optimize 规则的域名会得到 IP 优选，其他域名继续使用系统网络。
 
+## TLS 中间人与 SNI 阻断（可选）
+
+默认关闭。在「设置」开启「本地 TLS 中间人」，或在配置文件中设置 `"tlsMitm": true`；保存后生效，首次启用会生成本地 CA。
+
+- 仅对规则中模式为 `optimize` 或 `direct` 的 GitHub 域名 443 端口执行本地 TLS 终结；`bypass`、未知域名和其他端口继续纯 TCP 透传。
+- 客户端到 MicaRill 使用本地 CA 动态签发的域名证书；MicaRill 到 GitHub 的上游 TLS 不发送 SNI，但仍验证证书链和主机名。`uploads.github.com`、`gist.github.com`、`collector.github.com` 无 SNI 时会返回 GitHub 默认证书，此时仅在证书链有效且证书身份属于 GitHub 域名区域时放行。
+- 本地 CA 公钥位于配置目录下的 `mitm-ca.crt`，私钥材料位于 `mitm-ca.pem`（权限 0600）；不要分享私钥文件。路径可由「接入配置」或 `./micarill mitm-ca` 查看。
+- 客户端和浏览器必须信任该 CA，否则经代理的 HTTPS 会报证书错误。信任命令示例：
+
+Linux：
+
+```sh
+sudo cp "$HOME/.config/micarill/mitm-ca.crt" /usr/local/share/ca-certificates/micarill.crt
+sudo update-ca-certificates
+```
+
+macOS：
+
+```sh
+sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$HOME/Library/Application Support/micarill/mitm-ca.crt"
+```
+
+Windows（PowerShell 或命令提示符）：
+
+```powershell
+certutil -user -addstore Root "$env:APPDATA\micarill\mitm-ca.crt"
+```
+
+Firefox 等使用独立证书库的客户端可能需要在浏览器设置中手动导入同一证书；移除信任后请重启相关客户端。
+
+该模式用于绕过仅针对 TLS SNI 的阻断。上游不发送 SNI，但仍会暴露目标 IP；无法解决 IP 阻断、客户端不信任 CA 或服务器拒绝无 SNI 连接的情况。
+
 ## 配置与隐私
 
 配置文件位于系统用户配置目录：
@@ -227,9 +262,11 @@ Remove-Item Env:HTTPS_PROXY, Env:HTTP_PROXY -ErrorAction SilentlyContinue
 | `direct` | 使用系统 DNS 和原生网络直接拨号 |
 | `bypass` | 不进行 DoH 或 IP 优选，使用系统默认拨号 |
 
-PAC 对直连、绕过和未匹配域名返回 DIRECT。启用 PAC 后，请保持代理运行，以便优化域名正常连接。自动故障回退在本地代理内完成，不会切换至其他远程出口。CONNECT 已传输字节之后的 TLS 或应用层错误不能通过本代理自动重试或解密检查。
+PAC 对直连、绕过和未匹配域名返回 DIRECT。启用 PAC 后，请保持代理运行，以便优化域名正常连接。自动故障回退在本地代理内完成，不会切换至其他远程出口。默认透传模式下，CONNECT 已传输字节之后的 TLS 或应用层错误不能通过本代理自动重试或解密检查；开启 TLS 中间人后代理可逐请求转发上述 GitHub 域名，但仍无法重试已中断的请求。
 
 「登录时启动偏好」目前仅持久化配置，不会自动安装系统启动项。
+
+启用本地 TLS 中间人前，请确认已按上文信任本地 CA；停止或关闭该功能后，客户端将恢复正常直连证书校验，建议同时移除对 MicaRill 本地 CA 的信任。
 
 ## 从源码构建
 

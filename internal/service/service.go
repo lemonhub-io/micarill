@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/lemonhub-io/micarill/internal/config"
 	"github.com/lemonhub-io/micarill/internal/diagnostics"
 	"github.com/lemonhub-io/micarill/internal/doh"
+	"github.com/lemonhub-io/micarill/internal/mitm"
 	"github.com/lemonhub-io/micarill/internal/probe"
 	"github.com/lemonhub-io/micarill/internal/proxy"
 )
@@ -40,6 +42,16 @@ type IntegrationSnippets struct {
 	BrowserManual  string `json:"browserManual"`
 	PAC            string `json:"pac"`
 	Notes          string `json:"notes"`
+	TLSMitm        bool   `json:"tlsMitm"`
+	MitmCaPath     string `json:"mitmCaPath"`
+	MitmTrustLinux string `json:"mitmTrustLinux"`
+	MitmTrustMac   string `json:"mitmTrustMac"`
+	MitmTrustWin   string `json:"mitmTrustWin"`
+}
+
+type MitmCAInfo struct {
+	CertPath string `json:"certPath"`
+	CertPEM  string `json:"certPem"`
 }
 
 type generation struct {
@@ -345,9 +357,32 @@ func (s *Service) GetIntegrationSnippets() IntegrationSnippets {
 		}
 	}
 	host, port, _ := net.SplitHostPort(cfg.ListenAddr)
+	caPath := "mitm-ca.crt"
+	if dir, e := config.Dir(); e == nil {
+		caPath = filepath.Join(dir, "mitm-ca.crt")
+	}
+	quoted := `"` + caPath + `"`
 	return IntegrationSnippets{ProxyURL: url, GitCLI: strings.Join(git, "\n"), GitLFS: strings.Join(lfs, "\n"), GitUndo: strings.Join(undo, "\n"),
 		Shell: "export HTTPS_PROXY='" + url + "' HTTP_PROXY='" + url + "'", ShellUndo: "unset HTTPS_PROXY HTTP_PROXY",
 		PowerShell: "$env:HTTPS_PROXY = '" + url + "'\n$env:HTTP_PROXY = '" + url + "'", PowerShellUndo: "Remove-Item Env:HTTPS_PROXY, Env:HTTP_PROXY -ErrorAction SilentlyContinue",
 		BrowserPACURL: url + "/pac", BrowserManual: "HTTP/HTTPS proxy: " + host + "  Port: " + port, PAC: proxy.PAC(cfg.ListenAddr, cfg.Rules),
-		Notes: "Start MicaRill before using these settings. PAC selects exact optimize rules; other hosts are DIRECT. Git LFS honors the URL-scoped Git HTTP proxy; repository-specific overrides may take precedence. Environment variables affect all requests in that shell; non-target hosts use system DNS. Review existing proxy settings before replacing them; undo removes the listed settings, not a previous value. Unset or restore settings before stopping the proxy. No system settings are changed automatically."}
+		Notes:          "Start MicaRill before using these settings. PAC selects exact optimize rules; other hosts are DIRECT. Git LFS honors the URL-scoped Git HTTP proxy; repository-specific overrides may take precedence. Environment variables affect all requests in that shell; non-target hosts use system DNS. Review existing proxy settings before replacing them; undo removes the listed settings, not a previous value. Unset or restore settings before stopping the proxy. No system settings are changed automatically.",
+		TLSMitm:        cfg.TLSMitm,
+		MitmCaPath:     caPath,
+		MitmTrustLinux: "sudo cp " + quoted + " /usr/local/share/ca-certificates/micarill.crt && sudo update-ca-certificates",
+		MitmTrustMac:   "sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain " + quoted,
+		MitmTrustWin:   "certutil -user -addstore Root " + quoted,
+	}
+}
+
+func (s *Service) GetMitmCA() (MitmCAInfo, error) {
+	dir, e := config.Dir()
+	if e != nil {
+		return MitmCAInfo{}, e
+	}
+	a, e := mitm.LoadOrCreate(dir)
+	if e != nil {
+		return MitmCAInfo{}, e
+	}
+	return MitmCAInfo{CertPath: a.CertPath(), CertPEM: string(a.CertPEM())}, nil
 }

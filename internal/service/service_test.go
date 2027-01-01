@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -363,5 +364,70 @@ func TestRoutingACLAndSingleFlight(t *testing.T) {
 	cancel()
 	if _, e = r.Rank(ctx, "github.com", false, false); !errors.Is(e, context.Canceled) {
 		t.Fatal(e)
+	}
+}
+
+func TestSaveConfigTogglesMITM(t *testing.T) {
+	d := t.TempDir()
+	for _, k := range []string{"XDG_CONFIG_HOME", "HOME", "AppData", "APPDATA"} {
+		t.Setenv(k, d)
+	}
+	dir, e := config.Dir()
+	if e != nil {
+		t.Fatal(e)
+	}
+	keyPath := filepath.Join(dir, "mitm-ca.pem")
+	certPath := filepath.Join(dir, "mitm-ca.crt")
+	c := localConfig(t)
+	s, e := New(c)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	if e = s.Start(); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = os.Stat(keyPath); !errors.Is(e, os.ErrNotExist) {
+		t.Fatalf("MITM CA created while disabled: %v", e)
+	}
+	next := s.GetConfig()
+	next.TLSMitm = true
+	if e = s.SaveConfig(next); e != nil {
+		t.Fatal(e)
+	}
+	if !s.GetConfig().TLSMitm || !s.GetStatus().Running {
+		t.Fatal("MITM not enabled or service stopped")
+	}
+	for _, path := range []string{keyPath, certPath} {
+		if _, e = os.Stat(path); e != nil {
+			t.Fatalf("missing CA file %s: %v", path, e)
+		}
+	}
+	sn := s.GetIntegrationSnippets()
+	if !sn.TLSMitm || sn.MitmCaPath != certPath || !strings.Contains(sn.MitmTrustLinux, certPath) || !strings.Contains(sn.MitmTrustMac, certPath) || !strings.Contains(sn.MitmTrustWin, certPath) {
+		t.Fatalf("MITM snippets missing: %+v", sn)
+	}
+	info, e := s.GetMitmCA()
+	if e != nil || info.CertPath != certPath || !strings.Contains(info.CertPEM, "BEGIN CERTIFICATE") {
+		t.Fatalf("MITM CA info: %+v, %v", info, e)
+	}
+	loaded, e := config.Load()
+	if e != nil || !loaded.TLSMitm {
+		t.Fatal("tlsMitm true not persisted", e)
+	}
+	next = s.GetConfig()
+	next.TLSMitm = false
+	if e = s.SaveConfig(next); e != nil {
+		t.Fatal(e)
+	}
+	if s.GetConfig().TLSMitm || !s.GetStatus().Running {
+		t.Fatal("MITM not disabled or service stopped")
+	}
+	if s.GetIntegrationSnippets().TLSMitm {
+		t.Fatal("MITM snippets still enabled")
+	}
+	loaded, e = config.Load()
+	if e != nil || loaded.TLSMitm {
+		t.Fatal("tlsMitm false not persisted", e)
 	}
 }

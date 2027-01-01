@@ -18,6 +18,7 @@ import (
 
 	"github.com/lemonhub-io/micarill/internal/config"
 	"github.com/lemonhub-io/micarill/internal/doh"
+	"github.com/lemonhub-io/micarill/internal/mitm"
 )
 
 // Bootstrap hints, never authorities; exact origin, port 443, verified TLS.
@@ -198,7 +199,11 @@ func (p *Prober) measure(ctx context.Context, r *Result, head bool) error {
 			return e
 		}
 	}
-	s := tls.Client(raw, &tls.Config{ServerName: r.Host, MinVersion: tls.VersionTLS12, RootCAs: p.roots, NextProtos: []string{"http/1.1"}})
+	cfg := &tls.Config{ServerName: r.Host, MinVersion: tls.VersionTLS12, RootCAs: p.roots, NextProtos: []string{"http/1.1"}}
+	if p.cfg.TLSMitm {
+		cfg = mitm.UpstreamTLSConfig(r.Host, p.roots)
+	}
+	s := tls.Client(raw, cfg)
 	t = time.Now()
 	e = s.HandshakeContext(ctx)
 	r.TLSMs = ms(time.Since(t))

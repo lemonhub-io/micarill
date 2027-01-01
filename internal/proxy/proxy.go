@@ -2,7 +2,10 @@
 package proxy
 
 import (
+	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +22,7 @@ import (
 
 	"github.com/lemonhub-io/micarill/internal/config"
 	"github.com/lemonhub-io/micarill/internal/doh"
+	"github.com/lemonhub-io/micarill/internal/mitm"
 	"github.com/lemonhub-io/micarill/internal/probe"
 )
 
@@ -79,17 +83,20 @@ type flight struct {
 
 // Router owns immutable configuration and a per-generation rank cache.
 type Router struct {
-	cfg       config.Config
-	ranker    Ranker
-	health    *probe.HealthTracker
-	logs      *LogBuffer
-	ctx       context.Context
-	cancel    context.CancelFunc
-	transport *http.Transport
-	mu        sync.Mutex
-	cache     map[string]ranked
-	flights   map[string]*flight
-	dial      func(context.Context, string, string) (net.Conn, error)
+	cfg           config.Config
+	ranker        Ranker
+	health        *probe.HealthTracker
+	logs          *LogBuffer
+	ctx           context.Context
+	cancel        context.CancelFunc
+	transport     *http.Transport
+	mitmTransport *http.Transport
+	authority     *mitm.Authority
+	upstreamRoots *x509.CertPool
+	mu            sync.Mutex
+	cache         map[string]ranked
+	flights       map[string]*flight
+	dial          func(context.Context, string, string) (net.Conn, error)
 }
 
 func NewRouter(cfg config.Config, p Ranker, h *probe.HealthTracker, logs *LogBuffer) (*Router, error) {
@@ -99,12 +106,32 @@ func NewRouter(cfg config.Config, p Ranker, h *probe.HealthTracker, logs *LogBuf
 	if p == nil || h == nil || logs == nil {
 		return nil, errors.New("router dependencies required")
 	}
+	var authority *mitm.Authority
+	if cfg.TLSMitm {
+		dir, e := config.Dir()
+		if e != nil {
+			return nil, e
+		}
+		authority, e = mitm.LoadOrCreate(dir)
+		if e != nil {
+			return nil, e
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &Router{cfg: cfg.Clone(), ranker: p, health: h, logs: logs, ctx: ctx, cancel: cancel, cache: make(map[string]ranked), flights: make(map[string]*flight), dial: (&net.Dialer{Timeout: 6 * time.Second, KeepAlive: 30 * time.Second}).DialContext}
+	r := &Router{cfg: cfg.Clone(), ranker: p, health: h, logs: logs, ctx: ctx, cancel: cancel, cache: make(map[string]ranked), flights: make(map[string]*flight), authority: authority, dial: (&net.Dialer{Timeout: 6 * time.Second, KeepAlive: 30 * time.Second}).DialContext}
 	r.transport = &http.Transport{Proxy: nil, DialContext: r.DialContext, MaxIdleConns: 64, MaxIdleConnsPerHost: 4, MaxConnsPerHost: 32, IdleConnTimeout: 45 * time.Second, ResponseHeaderTimeout: 30 * time.Second, MaxResponseHeaderBytes: 1 << 20, ExpectContinueTimeout: time.Second, DisableCompression: true}
+	if authority != nil {
+		r.mitmTransport = &http.Transport{Proxy: nil, DialTLSContext: r.dialTLSUpstream, MaxIdleConns: 64, MaxIdleConnsPerHost: 4, MaxConnsPerHost: 32, IdleConnTimeout: 45 * time.Second, ResponseHeaderTimeout: 30 * time.Second, MaxResponseHeaderBytes: 1 << 20, ExpectContinueTimeout: time.Second, DisableCompression: true, TLSNextProto: make(map[string]func(string, *tls.Conn) http.RoundTripper)}
+	}
 	return r, nil
 }
-func (r *Router) Close() { r.cancel(); r.transport.CloseIdleConnections() }
+func (r *Router) Close() {
+	r.cancel()
+	r.transport.CloseIdleConnections()
+	if r.mitmTransport != nil {
+		r.mitmTransport.CloseIdleConnections()
+	}
+}
 func (r *Router) log(level, host, mode, msg string, start time.Time) {
 	levels := map[string]int{"debug": 0, "info": 1, "warn": 2, "error": 3}
 	if levels[level] < levels[r.cfg.LogLevel] {
@@ -319,6 +346,28 @@ func (r *Router) DialContext(ctx context.Context, network, addr string) (net.Con
 	return c, e
 }
 
+func (r *Router) dialTLSUpstream(ctx context.Context, network, addr string) (net.Conn, error) {
+	h, _, e := target(addr)
+	if e != nil {
+		return nil, e
+	}
+	raw, e := r.DialContext(ctx, network, addr)
+	if e != nil {
+		return nil, e
+	}
+	hctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	conn := tls.Client(raw, mitm.UpstreamTLSConfig(h, r.upstreamRoots))
+	if e = conn.HandshakeContext(hctx); e != nil {
+		raw.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, e
+	}
+	return conn, nil
+}
+
 // PAC routes exact optimized hosts only. All other destinations are DIRECT;
 // an unavailable optimizer is not silently bypassed by this PAC.
 func PAC(listenAddr string, rules []config.Rule) string {
@@ -448,13 +497,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 func (s *Server) connect(ctx context.Context, w http.ResponseWriter, req *http.Request, r *Router) {
 	addr := req.URL.Host
-	h, _, e := target(addr)
+	h, port, e := target(addr)
 	if e != nil || req.URL.Path != "" || req.URL.Scheme != "" || req.URL.RawQuery != "" || req.URL.User != nil || req.ContentLength != 0 || len(req.TransferEncoding) != 0 {
 		http.Error(w, "invalid CONNECT authority", http.StatusBadRequest)
 		return
 	}
 	start := time.Now()
 	mode := r.cfg.ModeFor(h)
+	if r.cfg.TLSMitm && r.authority != nil && r.mitmTransport != nil && port == "443" && mode != "bypass" {
+		if _, e := config.CanonicalHost(h); e == nil {
+			s.connectMITM(ctx, w, req, r, h, mode, start)
+			return
+		}
+	}
 	hj, ok := w.(http.Hijacker)
 	if !ok {
 		http.Error(w, "HTTP/1.1 CONNECT required", http.StatusHTTPVersionNotSupported)
@@ -505,6 +560,203 @@ func (s *Server) connect(ctx context.Context, w http.ResponseWriter, req *http.R
 	go copyHalf(c, up)
 	<-finished
 	<-finished
+}
+
+type bufferedConn struct {
+	net.Conn
+	r io.Reader
+}
+
+func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+var errHeaderTooLarge = errors.New("request headers too large")
+
+type headerLimitReader struct {
+	r         io.Reader
+	remaining int64
+	limited   bool
+}
+
+func (l *headerLimitReader) Read(p []byte) (int, error) {
+	if l.limited {
+		if l.remaining <= 0 {
+			return 0, errHeaderTooLarge
+		}
+		if int64(len(p)) > l.remaining {
+			p = p[:l.remaining]
+		}
+	}
+	n, err := l.r.Read(p)
+	if l.limited {
+		l.remaining -= int64(n)
+	}
+	return n, err
+}
+
+func writeMITMError(conn net.Conn, req *http.Request, code int, message string) {
+	body := message + "\n"
+	res := &http.Response{
+		StatusCode:    code,
+		Status:        fmt.Sprintf("%d %s", code, http.StatusText(code)),
+		Proto:         "HTTP/1.1",
+		ProtoMajor:    1,
+		ProtoMinor:    1,
+		Header:        http.Header{"Content-Type": []string{"text/plain; charset=utf-8"}},
+		Body:          io.NopCloser(strings.NewReader(body)),
+		ContentLength: int64(len(body)),
+		Close:         true,
+		Request:       req,
+	}
+	_ = res.Write(conn)
+}
+
+func requestHostFor(raw, expected string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return expected, nil
+	}
+	host := s
+	if h, port, err := net.SplitHostPort(s); err == nil {
+		if port != "443" {
+			return "", errors.New("unexpected port")
+		}
+		host = h
+	} else if strings.Contains(s, ":") {
+		return "", errors.New("invalid host")
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if host != expected {
+		return "", errors.New("host mismatch")
+	}
+	return host, nil
+}
+
+func (s *Server) connectMITM(ctx context.Context, w http.ResponseWriter, req *http.Request, r *Router, host, mode string, start time.Time) {
+	tlsCfg, e := r.authority.ServerConfig(host)
+	if e != nil {
+		http.Error(w, "local TLS setup failed", http.StatusInternalServerError)
+		return
+	}
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "HTTP/1.1 CONNECT required", http.StatusHTTPVersionNotSupported)
+		return
+	}
+	c, buf, e := hj.Hijack()
+	if e != nil {
+		return
+	}
+	defer c.Close()
+	if !s.add(c, c) {
+		return
+	}
+	defer s.remove(c, c)
+	cancel := context.AfterFunc(ctx, func() { c.Close() })
+	defer cancel()
+	c.SetDeadline(time.Time{})
+	if _, e = buf.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); e != nil {
+		return
+	}
+	if e = buf.Flush(); e != nil {
+		return
+	}
+	r.log("info", host, mode, "CONNECT established (local TLS termination)", start)
+	client := tls.Server(&bufferedConn{Conn: c, r: buf.Reader}, tlsCfg)
+	hctx, hcancel := context.WithTimeout(ctx, 15*time.Second)
+	e = client.HandshakeContext(hctx)
+	hcancel()
+	if e != nil {
+		r.log("warn", host, mode, "client TLS handshake failed", start)
+		return
+	}
+	defer client.Close()
+	s.serveMITM(ctx, client, host, mode, r, start)
+}
+
+func (s *Server) serveMITM(ctx context.Context, conn *tls.Conn, host, mode string, r *Router, start time.Time) {
+	reqCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	hr := &headerLimitReader{r: conn}
+	reader := bufio.NewReader(hr)
+	for {
+		hr.remaining = 64 << 10
+		hr.limited = true
+		_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+		in, e := http.ReadRequest(reader)
+		hr.limited = false
+		_ = conn.SetReadDeadline(time.Time{})
+		if e != nil {
+			if errors.Is(e, errHeaderTooLarge) {
+				writeMITMError(conn, &http.Request{Method: http.MethodGet}, http.StatusRequestHeaderFieldsTooLarge, "request headers too large")
+			}
+			return
+		}
+		if _, e = requestHostFor(in.Host, host); e != nil {
+			writeMITMError(conn, in, http.StatusMisdirectedRequest, "unexpected Host header for "+host)
+			return
+		}
+		if in.URL.User != nil || in.URL.Fragment != "" {
+			writeMITMError(conn, in, http.StatusBadRequest, "unsupported request target")
+			return
+		}
+		if in.Method == http.MethodConnect {
+			writeMITMError(conn, in, http.StatusMethodNotAllowed, "CONNECT is not supported in local TLS interception")
+			return
+		}
+		if in.Header.Get("Upgrade") != "" {
+			writeMITMError(conn, in, http.StatusNotImplemented, "HTTP Upgrade is not supported in local TLS interception")
+			return
+		}
+		if expect := in.Header.Get("Expect"); expect != "" {
+			if !strings.EqualFold(strings.TrimSpace(expect), "100-continue") {
+				writeMITMError(conn, in, http.StatusExpectationFailed, "unsupported Expect header")
+				return
+			}
+			if _, e = conn.Write([]byte("HTTP/1.1 100 Continue\r\n\r\n")); e != nil {
+				return
+			}
+		}
+		reqStart := time.Now()
+		out := in.Clone(reqCtx)
+		out.RequestURI = ""
+		out.URL.Scheme = "https"
+		out.URL.Host = host
+		out.Host = host
+		out.Close = false
+		out.Header.Del("Expect")
+		stripHop(out.Header)
+		out.TransferEncoding = nil
+		out.Trailer = in.Trailer
+		res, e := r.mitmTransport.RoundTrip(out)
+		if e != nil {
+			if reqCtx.Err() != nil {
+				return
+			}
+			r.log("warn", host, mode, "HTTPS origin request failed", reqStart)
+			writeMITMError(conn, in, http.StatusBadGateway, "origin request failed")
+			return
+		}
+		res.Request = out
+		stripHop(res.Header)
+		if in.Close || res.Close {
+			res.Close = true
+		}
+		if res.Body == nil {
+			res.Body = http.NoBody
+		}
+		e = res.Write(conn)
+		res.Body.Close()
+		if e != nil {
+			if reqCtx.Err() == nil {
+				r.log("warn", host, mode, "HTTPS response interrupted", reqStart)
+			}
+			return
+		}
+		r.log("debug", host, mode, "HTTPS response forwarded with no-SNI upstream", reqStart)
+		if in.Close || res.Close {
+			return
+		}
+	}
 }
 func stripHop(h http.Header) {
 	for _, v := range h.Values("Connection") {

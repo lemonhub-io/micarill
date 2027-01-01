@@ -15,7 +15,7 @@ import (
 	"github.com/lemonhub-io/micarill/internal/service"
 )
 
-const usage = "Usage: micarill [serve|diagnostics|resolve HOST|probe HOST [--head]|config|reset-config|pac|snippets]"
+const usage = "Usage: micarill [serve|diagnostics|resolve HOST|probe HOST [--head]|config|reset-config|pac|snippets|mitm-ca]"
 
 func run(ctx context.Context, args []string) error {
 	cmd := "serve"
@@ -106,6 +106,14 @@ func run(ctx context.Context, args []string) error {
 	case "snippets":
 		if len(args) == 0 {
 			return emit(s.GetIntegrationSnippets())
+		}
+	case "mitm-ca":
+		if len(args) == 0 {
+			info, e := s.GetMitmCA()
+			if e != nil {
+				return e
+			}
+			return emit(info)
 		}
 	}
 	return errors.New(usage)

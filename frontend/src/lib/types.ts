@@ -23,6 +23,7 @@ export interface Config {
   launchAtLogin: boolean
   startMinimized: boolean
   theme: Theme
+  tlsMitm: boolean
 }
 export interface Status {
   running: boolean
@@ -100,6 +101,11 @@ export interface IntegrationSnippets {
   browserManual: string
   pac: string
   notes: string
+  tlsMitm: boolean
+  mitmCaPath: string
+  mitmTrustLinux: string
+  mitmTrustMac: string
+  mitmTrustWin: string
 }
 export interface Backend {
   GetConfig(): Promise<Config>

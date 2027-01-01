@@ -40,6 +40,7 @@ type Config struct {
 	LaunchAtLogin    bool     `json:"launchAtLogin"`
 	StartMinimized   bool     `json:"startMinimized"`
 	Theme            string   `json:"theme"`
+	TLSMitm          bool     `json:"tlsMitm"`
 }
 
 func Default() Config {
@@ -135,12 +136,19 @@ func (c Config) Validate() error {
 	}
 	return nil
 }
-func Path() (string, error) {
+func Dir() (string, error) {
 	d, e := os.UserConfigDir()
 	if e != nil {
 		return "", e
 	}
-	return filepath.Join(d, "micarill", "config.json"), nil
+	return filepath.Join(d, "micarill"), nil
+}
+func Path() (string, error) {
+	d, e := Dir()
+	if e != nil {
+		return "", e
+	}
+	return filepath.Join(d, "config.json"), nil
 }
 func Load() (Config, error) {
 	p, e := Path()

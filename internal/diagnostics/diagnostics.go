@@ -12,6 +12,7 @@ import (
 
 	"github.com/lemonhub-io/micarill/internal/config"
 	"github.com/lemonhub-io/micarill/internal/doh"
+	"github.com/lemonhub-io/micarill/internal/mitm"
 	"github.com/lemonhub-io/micarill/internal/probe"
 )
 
@@ -94,13 +95,19 @@ func Run(ctx context.Context, cfg config.Config, running bool, resolver Resolver
 		return "ok", fmt.Sprintf("%d public address(es)", len(ips))
 	})
 	run("directTLS", "Native direct TLS", 7*time.Second, func(c context.Context) (string, string) {
-		d := tls.Dialer{NetDialer: &net.Dialer{Timeout: 5 * time.Second}, Config: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: out.Host}}
+		tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: out.Host}
+		detail := "Verified origin TLS over the system network"
+		if cfg.TLSMitm && cfg.ModeFor(out.Host) != "bypass" {
+			tlsCfg = mitm.UpstreamTLSConfig(out.Host, nil)
+			detail = "Verified no-SNI origin TLS over the system network"
+		}
+		d := tls.Dialer{NetDialer: &net.Dialer{Timeout: 5 * time.Second}, Config: tlsCfg}
 		conn, e := d.DialContext(c, "tcp", net.JoinHostPort(out.Host, "443"))
 		if e != nil {
 			return "warn", e.Error()
 		}
 		defer conn.Close()
-		return "ok", "Verified origin TLS over the system network"
+		return "ok", detail
 	})
 	run("doh", "Encrypted DNS", 22*time.Second, func(c context.Context) (string, string) {
 		if cfg.ModeFor(out.Host) != "optimize" {
