@@ -75,7 +75,7 @@ function Sidebar({ view, onSelect, status, preview }: {
           <div><strong>{!status ? '读取状态' : status.running ? '代理运行中' : '代理未启动'}</strong>
             <small>{status?.listenAddr ?? '本地连接'}</small></div>
         </div>
-        <div className="sidebar-foot"><span>{preview ? '浏览器预览' : '仅在本机运行'}</span><span>v0.1.2</span></div>
+        <div className="sidebar-foot"><span>{preview ? '浏览器预览' : '仅在本机运行'}</span><span>v0.1.3</span></div>
       </div>
     </aside>
   )

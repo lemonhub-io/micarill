@@ -77,7 +77,7 @@ DoH 查询会发送给用户配置的 DNS 服务商，但 GitHub 请求流量不
 Linux x64 同时提供 Debian 安装包 `micarill_<版本>_amd64.deb`，包含桌面入口、图标、文档和依赖声明：
 
 ```sh
-sudo apt install ./micarill_0.1.2_amd64.deb
+sudo apt install ./micarill_0.1.3_amd64.deb
 ```
 
 归档文件名包含 `micarill-` 前缀及版本 tag。当前自动构建流程不执行 macOS / Windows 代码签名或公证；请遵循系统安全策略，必要时从源码构建。

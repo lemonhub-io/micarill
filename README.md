@@ -77,7 +77,7 @@ Download the appropriate archive and `SHA256SUMS.txt` from [Releases](https://gi
 Linux x64 also has a Debian package, `micarill_<version>_amd64.deb`, with a desktop entry, icon, documentation and dependency metadata:
 
 ```sh
-sudo apt install ./micarill_0.1.2_amd64.deb
+sudo apt install ./micarill_0.1.3_amd64.deb
 ```
 
 Archive names are prefixed with `micarill-` and include the release tag. macOS and Windows builds are not signed or notarized by this workflow; follow your platform's security policy and build from source if needed.
