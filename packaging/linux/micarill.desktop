@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=MicaRill
+Comment=Local-first GitHub network optimizer
+Comment[zh_CN]=从本机直连 GitHub 的本地网络优化工具
+Exec=micarill
+Icon=micarill
+Terminal=false
+Categories=Network;Development;
+Keywords=GitHub;Proxy;DNS;DoH;
+StartupNotify=true
+StartupWMClass=micarill

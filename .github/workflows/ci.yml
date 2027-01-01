@@ -73,6 +73,49 @@ jobs:
       - name: Test all packages with the race detector
         run: go test -race ./...
 
+  linux-deb:
+    runs-on: ubuntu-24.04
+    needs: frontend
+    timeout-minutes: 25
+    env:
+      GOFLAGS: '-tags=webkit2_41'
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.x'
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+      - name: Install Linux desktop development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config dpkg-dev libgtk-3-dev libwebkit2gtk-4.1-dev
+      - name: Resolve modules
+        run: go mod tidy
+      - name: Build Linux desktop binary
+        run: |
+          mkdir -p build/bin
+          go build -trimpath -o build/bin/micarill .
+      - name: Build .deb package
+        run: packaging/linux/build-deb.sh v0.0.0-ci build/bin/micarill out
+      - name: Verify package contents
+        run: |
+          set -euo pipefail
+          deb="$(find out -maxdepth 1 -name '*.deb' -print -quit)"
+          test -n "$deb"
+          dpkg-deb --info "$deb"
+          contents="$(dpkg-deb --contents "$deb")"
+          printf '%s\n' "$contents"
+          for path in ./usr/bin/micarill ./usr/share/applications/micarill.desktop ./usr/share/icons/hicolor/scalable/apps/micarill.svg ./usr/share/icons/hicolor/256x256/apps/micarill.png ./usr/share/doc/micarill/copyright; do
+            grep -qF " $path" <<< "$contents"
+          done
+
   cli-build:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

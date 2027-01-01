@@ -134,7 +134,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config dpkg-dev libgtk-3-dev libwebkit2gtk-4.1-dev
       - name: Install pinned Wails CLI
         run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.9.2
       - name: Resolve modules
@@ -161,6 +161,12 @@ jobs:
           install -m 0755 build/bin/micarill "$stage/micarill"
           cp README.md README.zh-CN.md COPYING "$stage/"
           tar -C "$RUNNER_TEMP" -czf "release-assets/$name.tar.gz" "$name"
+      - name: Build Linux .deb package
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          packaging/linux/build-deb.sh "$RELEASE_TAG" build/bin/micarill release-assets
       - name: Archive Windows desktop binary
         if: runner.os == 'Windows'
         shell: pwsh
@@ -245,9 +251,9 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          archives=(*.zip *.tar.gz)
-          # One source, two desktop and two standalone CLI archives.
-          test "${#archives[@]}" -eq 5
+          archives=(*.zip *.tar.gz *.deb)
+          # One source, two desktop, one Linux .deb and two standalone CLI archives.
+          test "${#archives[@]}" -eq 6
           for archive in "${archives[@]}"; do test -s "$archive"; done
           LC_ALL=C sha256sum "${archives[@]}" > SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
@@ -260,4 +266,5 @@ jobs:
           files: |
             release-assets/*.zip
             release-assets/*.tar.gz
+            release-assets/*.deb
             release-assets/SHA256SUMS.txt

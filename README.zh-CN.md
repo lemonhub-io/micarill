@@ -72,7 +72,13 @@ DoH 查询会发送给用户配置的 DNS 服务商，但 GitHub 请求流量不
 | macOS Intel | `desktop_*_darwin-universal.zip` | `cli_*_darwin-amd64.tar.gz` |
 | Linux x64 | `desktop_*_linux-amd64.tar.gz` | `cli_*_linux-amd64.tar.gz` |
 
-完整文件名包含 `micarill-` 前缀及版本 tag。当前自动构建流程不执行 macOS / Windows 代码签名或公证；请遵循系统安全策略，必要时从源码构建。
+Linux x64 同时提供 Debian 安装包 `micarill_<版本>_amd64.deb`，包含桌面入口、图标、文档和依赖声明：
+
+```sh
+sudo apt install ./micarill_0.1.0_amd64.deb
+```
+
+归档文件名包含 `micarill-` 前缀及版本 tag。当前自动构建流程不执行 macOS / Windows 代码签名或公证；请遵循系统安全策略，必要时从源码构建。
 
 - Windows 桌面端依赖 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。
 - Linux 桌面发行包面向 Ubuntu 24.04 的 GTK 3 与 WebKitGTK 4.1；其他发行版需有相容库，或自行构建。
@@ -97,7 +103,7 @@ Get-FileHash .\micarill-desktop_v0.1.0_windows-amd64.zip -Algorithm SHA256
 
 ### 桌面端
 
-1. 解压并打开 MicaRill。
+1. 解压并打开 MicaRill，或安装 `.deb` 后从应用菜单启动。
 2. 在「概览」点击「启动代理」，默认监听 `127.0.0.1:17890`。
 3. 进入「接入配置」复制浏览器 PAC 地址、Git 命令或终端代理配置。
 4. 在「网络优化」与「网络诊断」中查看真实连接情况。
@@ -263,7 +269,13 @@ wails build -clean
 wails build -clean -tags webkit2_41
 ```
 
-产物位于 `build/bin`。原生开发可运行 `wails dev`（Ubuntu 24.04 添加 `-tags webkit2_41`）。仅查看浏览器前端：
+产物位于 `build/bin`。Ubuntu 24.04 上可用 `dpkg-dev` 与仓库内脚本构建 `.deb`：
+
+```sh
+packaging/linux/build-deb.sh v0.1.0 build/bin/micarill out
+```
+
+原生开发可运行 `wails dev`（Ubuntu 24.04 添加 `-tags webkit2_41`）。仅查看浏览器前端：
 
 ```sh
 cd frontend
@@ -280,7 +292,7 @@ go build -trimpath -o micarill-cli ./cmd/micarill
 ./micarill-cli --help
 ```
 
-CI 会构建前端、执行 Go 静态检查和竞态测试，并交叉编译 CLI。Release 工作流从现有 `v*` tag 构建 Windows、macOS 通用架构和 Linux 桌面包，以及四种 CLI 目标；同时提供对应源码归档和 `SHA256SUMS.txt`。
+CI 会构建前端、执行 Go 静态检查和竞态测试、交叉编译 CLI，并验证 Linux `.deb` 打包。Release 工作流从现有 `v*` tag 构建 Windows、macOS 通用架构和 Linux 桌面包、Linux `.deb` 以及其他 CLI 目标；同时提供对应源码归档和 `SHA256SUMS.txt`。
 
 ## 开源许可
 

@@ -72,6 +72,12 @@ Download the appropriate archive and `SHA256SUMS.txt` from [Releases](https://gi
 | macOS Intel | `desktop_*_darwin-universal.zip` | `cli_*_darwin-amd64.tar.gz` |
 | Linux x64 | `desktop_*_linux-amd64.tar.gz` | `cli_*_linux-amd64.tar.gz` |
 
+Linux x64 also has a Debian package, `micarill_<version>_amd64.deb`, with a desktop entry, icon, documentation and dependency metadata:
+
+```sh
+sudo apt install ./micarill_0.1.0_amd64.deb
+```
+
 Archive names are prefixed with `micarill-` and include the release tag. macOS and Windows builds are not signed or notarized by this workflow; follow your platform's security policy and build from source if needed.
 
 - Windows desktop requires [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
@@ -94,7 +100,7 @@ Get-FileHash .\micarill-desktop_v0.1.0_windows-amd64.zip -Algorithm SHA256
 
 ### Desktop
 
-1. Extract the desktop archive and open the application.
+1. Extract the desktop archive and open the application, or install the `.deb` package and launch it from the application menu.
 2. In Overview, select **Start proxy**. The default listener is `127.0.0.1:17890`.
 3. Open Integration to copy the PAC URL or a Git/terminal command.
 4. Use Network Optimization and Diagnostics to inspect real results.
@@ -258,7 +264,13 @@ wails build -clean
 wails build -clean -tags webkit2_41
 ```
 
-Output is in `build/bin`. For native development use `wails dev` (add `-tags webkit2_41` on Ubuntu 24.04). For a frontend-only preview:
+Output is in `build/bin`. On Ubuntu 24.04, build a `.deb` with `dpkg-dev` and the repository script:
+
+```sh
+packaging/linux/build-deb.sh v0.1.0 build/bin/micarill out
+```
+
+For native development use `wails dev` (add `-tags webkit2_41` on Ubuntu 24.04). For a frontend-only preview:
 
 ```sh
 cd frontend
@@ -275,7 +287,7 @@ go build -trimpath -o micarill-cli ./cmd/micarill
 ./micarill-cli --help
 ```
 
-CI builds the frontend, vets and race-tests Go packages, and cross-compiles the CLI. The Release workflow builds tagged source for desktop Windows, macOS universal and Linux as well as four CLI targets, includes a source archive and generates `SHA256SUMS.txt`. It runs on existing `v*` tags or an explicitly supplied existing release tag.
+CI builds the frontend, vets and race-tests Go packages, cross-compiles the CLI, and verifies Linux `.deb` packaging. The Release workflow builds tagged source for desktop Windows, macOS universal and Linux, a Linux `.deb` package and other CLI targets, includes a source archive and generates `SHA256SUMS.txt`. It runs on existing `v*` tags or an explicitly supplied existing release tag.
 
 ## License
 
